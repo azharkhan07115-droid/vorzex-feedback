@@ -46,9 +46,9 @@ class _CameraState extends State<Camera> with WidgetsBindingObserver {
       edit = false,
       raw = false,
       active = true,
-      preferRaw = false;
+      preferRaw = true;
   String status = 'Opening camera…', last = '';
-  bool soft = false;
+  bool enhanced = true;
   int epoch = 0;
   Offset? point;
   @override
@@ -111,6 +111,10 @@ class _CameraState extends State<Camera> with WidgetsBindingObserver {
         ready = true;
         maxZoom = (r['zoom'] as num).toDouble();
         raw = r['raw'];
+        if (preferRaw && !raw) {
+          preferRaw = false;
+          notice('RAW unavailable · camera supplied JPEG');
+        }
         ratio = r['ratio'];
         status = r['preview'] as String;
       });
@@ -133,6 +137,23 @@ class _CameraState extends State<Camera> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> enhanceExisting() async {
+    if (busy) return;
+    setState(() => busy = true);
+    try {
+      final r = await channel.invokeMapMethod<String, dynamic>('enhance', {
+        'curve': Int32List.fromList(curve(shadows, highlights, ev)),
+      });
+      if (r == null || !mounted) return;
+      last = r['uri'];
+      notice('Enhanced copy saved · Pictures/Axiom');
+    } on PlatformException catch (e) {
+      notice(e.message ?? 'Could not enhance photo');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
   Future<void> snap() async {
     if (!ready || busy) return;
     setState(() => busy = true);
@@ -140,7 +161,7 @@ class _CameraState extends State<Camera> with WidgetsBindingObserver {
     try {
       final r = (await channel.invokeMapMethod<String, dynamic>('shoot', {
         'curve': Int32List.fromList(curve(shadows, highlights, ev)),
-        'direct': !raw && !soft,
+        'direct': !raw && !enhanced,
       }))!;
       last = r['uri'];
       notice(
@@ -149,9 +170,9 @@ class _CameraState extends State<Camera> with WidgetsBindingObserver {
     } catch (e) {
       if (e is PlatformException && e.code == 'raw_failed' && mounted && active) {
         preferRaw = false;
-        soft = false;
+        enhanced = true;
         await open();
-        notice('RAW processing unavailable. Natural selected · tap again.');
+        notice('RAW processing unavailable. JPEG selected · tap again.');
         return;
       }
       notice(
@@ -201,7 +222,7 @@ class _CameraState extends State<Camera> with WidgetsBindingObserver {
           min: low,
           value: value,
           onChanged: (v) => setState(() {
-            soft = true;
+            enhanced = true;
             change(v);
           }),
         ),
@@ -219,13 +240,9 @@ class _CameraState extends State<Camera> with WidgetsBindingObserver {
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
             child: Row(
               children: [
-                const Text(
-                  'AXIOM',
-                  style: TextStyle(
-                    letterSpacing: 4,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
+                icon(Icons.add_photo_alternate_outlined, 'Enhance an existing photo', busy ? null : enhanceExisting),
+                if (MediaQuery.sizeOf(context).width >= 365)
+                  const Text('AXIOM', style: TextStyle(letterSpacing: 2, fontWeight: FontWeight.bold)),
                 const Spacer(),
                 icon(
                   Icons.grid_3x3,
@@ -234,12 +251,12 @@ class _CameraState extends State<Camera> with WidgetsBindingObserver {
                   grid,
                 ),
                 icon(
-                  soft ? Icons.auto_awesome : Icons.eco_outlined,
-                  'Natural / Soft',
+                  enhanced ? Icons.auto_awesome : Icons.eco_outlined,
+                  'Original / Axiom',
                   busy || !ready || raw
                       ? null
-                      : () => setState(() => soft = !soft),
-                  soft && !raw,
+                      : () => setState(() => enhanced = !enhanced),
+                  enhanced && !raw,
                 ),
                 icon(
                   Icons.raw_on,
@@ -436,10 +453,10 @@ class _CameraState extends State<Camera> with WidgetsBindingObserver {
             child: Text(
               ready
                   ? (raw
-                        ? "RAW   ·   CUSTOM"
-                        : soft
-                        ? "SOFT   ·   CUSTOM"
-                        : "NATURAL") + "   ·   $status"
+                        ? "RAW   ·   AXIOM"
+                        : enhanced
+                        ? "JPEG   ·   AXIOM"
+                        : "JPEG   ·   ORIGINAL") + "   ·   $status"
                   : status,
               textAlign: TextAlign.center,
               maxLines: 2,

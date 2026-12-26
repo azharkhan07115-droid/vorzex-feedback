@@ -62,6 +62,7 @@ jobs:
             adb shell input keyevent KEYCODE_CAMERA
             sleep 7
             adb logcat -d -s AxiomCam AndroidRuntime flutter
+            adb logcat -d -s AxiomCam | grep -E "Engine (JPEG|RAW) complete"
             adb shell ls -l /sdcard/Pictures/Axiom/
             adb pull /sdcard/Pictures/Axiom/ check
             python3 -c "import pathlib; pics=list(pathlib.Path('check').rglob('*.jpg')); assert len(pics)>=2 and all(p.read_bytes().startswith(bytes.fromhex('ffd8')) and p.stat().st_size>1000 for p in pics)"

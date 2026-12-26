@@ -84,6 +84,13 @@ public class MainActivity extends FlutterActivity {
    }
   });
   bridge=new MethodChannel(engine.getDartExecutor().getBinaryMessenger(),"axiom/lens");bridge.setMethodCallHandler((call,r)->{
+   if(call.method.equals("enhance")){
+    if(picker!=null){error(r,"Photo picker already open");return;}
+    picker=r;selectedCurve=call.argument("curve");
+    try{startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"),813);}
+    catch(ActivityNotFoundException e){picker=null;selectedCurve=null;error(r,"Photo picker unavailable");}
+    return;
+   }
    if(call.method.equals("view")){
     try{startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse((String)call.arguments),"image/jpeg").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));r.success(null);}
     catch(Exception e){error(r,"No viewer");}return;
@@ -150,6 +157,38 @@ public class MainActivity extends FlutterActivity {
      }
     }catch(Exception e){if(shot==r)finishShot("Capture failed");else if(opening==r)fail("Open failed");else error(r,"Camera unavailable");}
    });
+  });
+ }
+ MethodChannel.Result picker;
+ int[] selectedCurve;
+ @Override protected void onActivityResult(int request,int code,Intent data){
+  super.onActivityResult(request,code,data);
+  if(request!=813||picker==null)return;
+  MethodChannel.Result reply=picker;
+  int[] lut=selectedCurve;
+  picker=null;selectedCurve=null;
+  if(code!=RESULT_OK||data==null||data.getData()==null){reply.success(null);return;}
+  Uri source=data.getData();
+  worker.post(()->{
+   Bitmap b=null;
+   try{
+    if(!"content".equals(source.getScheme()))throw new IOException("Unsupported source");
+    b=ImageDecoder.decodeBitmap(ImageDecoder.createSource(getContentResolver(),source),(decoder,info,src)->{
+     decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+     decoder.setMutableRequired(true);
+     decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB));
+     int w=info.getSize().getWidth(),h=info.getSize().getHeight();
+     long budget=Math.min(32000000L,Runtime.getRuntime().maxMemory()/12);
+     double f=Math.min(1,Math.min(16384.0/Math.max(w,h),Math.sqrt(budget/((double)w*h))));
+     if(f<1)decoder.setTargetSize(Math.max(1,(int)(w*f)),Math.max(1,(int)(h*f)));
+    });
+    if(b.hasAlpha())new Canvas(b).drawColor(Color.WHITE,PorterDuff.Mode.DST_OVER);
+    if(!render(b,null,0,new float[19],lut))throw new IOException("Unexpected image format");
+    reply.success(save(b,null,0));
+   }catch(Exception|OutOfMemoryError e){
+    android.util.Log.e("AxiomCam","Import failed",e);
+    error(reply,"Could not enhance this image · "+e.getClass().getSimpleName());
+   }finally{if(b!=null)b.recycle();}
   });
  }
  @Override public void onRequestPermissionsResult(int code,String[] p,int[] grants){
@@ -280,11 +319,15 @@ public class MainActivity extends FlutterActivity {
    if(raw){
     if(plane.getPixelStride()!=2)throw new IOException();
     for(int i=0;i<4;i++)m[i]=cc.get(SENSOR_BLACK_LEVEL_PATTERN).getOffsetForIndex(i%2,i/2);
-    m[4]=cc.get(SENSOR_INFO_WHITE_LEVEL);m[5]=cc.get(SENSOR_INFO_COLOR_FILTER_ARRANGEMENT);
+    float[] black=result.get(CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL);
+    if(black!=null&&black.length==4)System.arraycopy(black,0,m,0,4);
+    m[4]=or(result.get(CaptureResult.SENSOR_DYNAMIC_WHITE_LEVEL),cc.get(SENSOR_INFO_WHITE_LEVEL));m[5]=cc.get(SENSOR_INFO_COLOR_FILTER_ARRANGEMENT);
     RggbChannelVector g=result.get(CaptureResult.COLOR_CORRECTION_GAINS);
     ColorSpaceTransform t=result.get(CaptureResult.COLOR_CORRECTION_TRANSFORM);
-    if(g==null||t==null)throw new IOException();if(g!=null){g.copyTo(m,6);m[7]=m[8]=(m[7]+m[8])/2;}
-    if(t!=null)for(int i=0;i<9;i++)m[10+i]=t.getElement(i%3,i/3).floatValue();
+    if(g==null||t==null)throw new IOException("Missing RAW calibration");
+    g.copyTo(m,6);
+    if(m[5]==2||m[5]==3){float tmp=m[7];m[7]=m[8];m[8]=tmp;}
+    for(int i=0;i<9;i++)m[10+i]=t.getElement(i%3,i/3).floatValue();
     bitmap=Bitmap.createBitmap(frame.getWidth(),frame.getHeight(),Bitmap.Config.ARGB_8888);
    }else{
     byte[] jpeg=new byte[bytes.remaining()];bytes.get(jpeg);
@@ -295,6 +338,7 @@ public class MainActivity extends FlutterActivity {
     bitmap=BitmapFactory.decodeByteArray(jpeg,0,jpeg.length,opts);
    }
    if(bitmap==null||!render(bitmap,raw?bytes:null,raw?plane.getRowStride():0,m,settings.argument("curve")))throw new IOException();
+   android.util.Log.i("AxiomCam",raw?"Engine RAW complete":"Engine JPEG complete");
    frame.close();frame=null;
    stage="Gallery";Map<String,Object> saved=save(bitmap,null);shot.success(saved);shot=null;
   }catch(Exception|OutOfMemoryError e){
@@ -309,6 +353,9 @@ public class MainActivity extends FlutterActivity {
   finally{if(bitmap!=null)bitmap.recycle();finishShot("Capture ended");}
  }
  Map<String,Object> save(Bitmap bitmap,byte[] direct)throws IOException{
+  return save(bitmap,direct,orientation);
+ }
+ Map<String,Object> save(Bitmap bitmap,byte[] direct,int rotation)throws IOException{
   ContentResolver cr=getContentResolver();
   ContentValues v=new ContentValues();
   v.put(MediaStore.MediaColumns.DISPLAY_NAME,"AX_"+System.currentTimeMillis()+".jpg");
@@ -327,7 +374,7 @@ public class MainActivity extends FlutterActivity {
    if(direct==null)try(ParcelFileDescriptor fd=cr.openFileDescriptor(uri,"rw")){
     if(fd!=null){
      ExifInterface ex=new ExifInterface(fd.getFileDescriptor());
-     ex.setAttribute(ExifInterface.TAG_ORIENTATION,String.valueOf(orientation==90?6:orientation==270?8:orientation==180?3:1));
+     ex.setAttribute(ExifInterface.TAG_ORIENTATION,String.valueOf(rotation==90?6:rotation==270?8:rotation==180?3:1));
      ex.saveAttributes();
     }
    }catch(IOException|RuntimeException e){android.util.Log.w("AxiomCam","Orientation tag unavailable",e);}
