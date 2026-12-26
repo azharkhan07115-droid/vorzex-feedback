@@ -55,11 +55,15 @@ class _CameraState extends State<Camera> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    channel.setMethodCallHandler((call) async {
+      if (call.method == 'shutter' && mounted && active) await snap();
+    });
     open();
   }
 
   @override
   void dispose() {
+    channel.setMethodCallHandler(null);
     WidgetsBinding.instance.removeObserver(this);
     epoch++;
     channel.invokeMethod('close');
@@ -108,7 +112,7 @@ class _CameraState extends State<Camera> with WidgetsBindingObserver {
         maxZoom = (r['zoom'] as num).toDouble();
         raw = r['raw'];
         ratio = r['ratio'];
-        status = "";
+        status = r['preview'] as String;
       });
     } catch (e) {
       if (mounted && id == epoch)
@@ -124,7 +128,8 @@ class _CameraState extends State<Camera> with WidgetsBindingObserver {
     if (mounted) {
       ScaffoldMessenger.of(context)
         ..clearSnackBars()
-        ..showSnackBar(SnackBar(content: Text(msg)));
+        ..showSnackBar(SnackBar(content: Text(msg), behavior: SnackBarBehavior.floating,
+            margin: const EdgeInsets.fromLTRB(12,0,12,138),duration: const Duration(seconds: 2)));
     }
   }
 
@@ -142,6 +147,13 @@ class _CameraState extends State<Camera> with WidgetsBindingObserver {
         "Saved  ·  ${(r['bytes'] / 1000000).toStringAsFixed(2)} MB  ·  ${raw ? 'RAW → JPEG' : 'JPEG'}",
       );
     } catch (e) {
+      if (e is PlatformException && e.code == 'raw_failed' && mounted && active) {
+        preferRaw = false;
+        soft = false;
+        await open();
+        notice('RAW processing unavailable. Natural selected · tap again.');
+        return;
+      }
       notice(
         e is PlatformException
             ? e.message ?? 'Capture failed'
@@ -427,7 +439,7 @@ class _CameraState extends State<Camera> with WidgetsBindingObserver {
                         ? "RAW   ·   CUSTOM"
                         : soft
                         ? "SOFT   ·   CUSTOM"
-                        : "NATURAL")
+                        : "NATURAL") + "   ·   $status"
                   : status,
               textAlign: TextAlign.center,
               maxLines: 2,

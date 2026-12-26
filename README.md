@@ -1,4 +1,4 @@
-# Axiom Cam 0.3
+# Axiom Cam 0.4
 
 An Android still camera with a Flutter interface, Camera2 capture and C++ processing. The app needs camera permission and saves JPEG files to Pictures/Axiom.
 
@@ -7,7 +7,7 @@ An Android still camera with a Flutter interface, Camera2 capture and C++ proces
 Open Actions → Axiom Cam Android → a successful run → Artifacts → AxiomCam-test. Extract the ZIP before installing the APK. This is a development build signed with a temporary debug key. Android may require removing a previously installed test version with a different signing key.
 
 - Natural saves the camera JPEG without re-encoding pixels. The app writes orientation metadata.
-- Tap the leaf to switch to Soft. Tune shadows, highlight roll-off and gain for the saved image. The preview is the camera feed.
+- Tap the leaf to switch to Soft. Tune shadows, highlight roll-off and gain for the saved image. The preview is the camera feed. Its stream dimensions appear beside the mode. Continuous focus and tap metering depend on camera support.
 - RAW requests a compatible Bayer stream. If the device does not expose one within the memory budget, the app uses JPEG input. RAW processing uses bilinear interpolation, black and white levels, colour calibration metadata, luminance mapping and sRGB encoding. Try Natural if metadata is missing.
 - Tap the viewfinder to focus. Use the grid and camera switch buttons to compose. Zoom presets depend on the lens and are disabled for RAW.
 - Resolution selection favours a standard 4:3 photo near 12.5 MP within a device-dependent memory budget. No artificial file size targets.
@@ -24,4 +24,4 @@ dart analyze lib
 flutter build apk --release
 ```
 
-The tests cover tone curves, memory limits and synthetic Bayer samples. Real-device compatibility, colour fidelity, focus and capture speed require hardware testing. Portrait orientation only. No video, multi-frame HDR or DNG export.
+A separate Android emulator check opens the app, triggers the shutter and verifies JPEG publication. The tests cover tone curves, memory limits and synthetic Bayer samples. Real-device compatibility, colour fidelity, focus and capture speed require hardware testing. Portrait orientation only. No video, multi-frame HDR or DNG export.

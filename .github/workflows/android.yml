@@ -36,3 +36,32 @@ jobs:
           name: AxiomCam-test
           path: build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
+
+  gallery-test:
+    needs: apk
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v6
+        with:
+          name: AxiomCam-test
+      - name: Allow runner access to its emulator device
+        run: sudo setfacl -m "u:$USER:rw" /dev/kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back emulated -camera-front emulated -no-snapshot
+          script: |
+            adb install -g app-release.apk
+            adb shell am start -W -n com.axiom.camera/.MainActivity
+            sleep 12
+            adb shell input keyevent KEYCODE_CAMERA
+            sleep 7
+            adb shell input keyevent KEYCODE_CAMERA
+            sleep 7
+            adb logcat -d -s AxiomCam AndroidRuntime flutter
+            adb shell ls -l /sdcard/Pictures/Axiom/
+            adb pull /sdcard/Pictures/Axiom/ check
+            python3 -c "import pathlib; pics=list(pathlib.Path('check').rglob('*.jpg')); assert len(pics)>=2 and all(p.read_bytes().startswith(bytes.fromhex('ffd8')) and p.stat().st_size>1000 for p in pics)"

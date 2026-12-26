@@ -27,6 +27,14 @@ public class MainActivity extends FlutterActivity {
  static native boolean render(Bitmap bitmap,ByteBuffer raw,int pitch,float[] metadata,int[] curve);
  final HandlerThread thread=new HandlerThread("AxiomCapture");
  Handler worker;
+ MethodChannel bridge;
+ @Override public boolean dispatchKeyEvent(KeyEvent event){
+  if(bridge!=null && event.getKeyCode()==KeyEvent.KEYCODE_CAMERA){
+   if(event.getAction()==KeyEvent.ACTION_UP) bridge.invokeMethod("shutter",null);
+   return true;
+  }
+  return super.dispatchKeyEvent(event);
+ }
 
  SurfaceTexture texture;
  Surface preview;
@@ -37,7 +45,7 @@ public class MainActivity extends FlutterActivity {
  ImageReader reader;
  MethodChannel.Result opening,shot;
  MethodCall options,settings;
- boolean raw,front;
+ boolean raw,front,standardPreview;
  int generation,orientation,focusIndex;
  float zoom=1;
  Size photo;
@@ -75,7 +83,7 @@ public class MainActivity extends FlutterActivity {
     return new PlatformView(){public View getView(){return v;}public void dispose(){}};
    }
   });
-  new MethodChannel(engine.getDartExecutor().getBinaryMessenger(),"axiom/lens").setMethodCallHandler((call,r)->{
+  bridge=new MethodChannel(engine.getDartExecutor().getBinaryMessenger(),"axiom/lens");bridge.setMethodCallHandler((call,r)->{
    if(call.method.equals("view")){
     try{startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse((String)call.arguments),"image/jpeg").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));r.success(null);}
     catch(Exception e){error(r,"No viewer");}return;
@@ -116,6 +124,8 @@ public class MainActivity extends FlutterActivity {
         int cy=Math.max(active.top+rad,Math.min(active.bottom-rad,active.top+(int)(y*active.height())));
         live.set(CaptureRequest.CONTROL_AF_REGIONS,new MeteringRectangle[]{new MeteringRectangle(cx-rad,cy-rad,rad*2,rad*2,999)});
        }
+       if(or(cc.get(CONTROL_MAX_REGIONS_AE),0)>0 && live.get(CaptureRequest.CONTROL_AF_REGIONS)!=null)
+        live.set(CaptureRequest.CONTROL_AE_REGIONS,live.get(CaptureRequest.CONTROL_AF_REGIONS));
        live.set(CaptureRequest.CONTROL_AF_MODE,CaptureRequest.CONTROL_AF_MODE_AUTO);
        live.set(CaptureRequest.CONTROL_AF_TRIGGER,CaptureRequest.CONTROL_AF_TRIGGER_START);
        session.capture(live.build(),null,worker);
@@ -127,7 +137,7 @@ public class MainActivity extends FlutterActivity {
         try{
          live.set(CaptureRequest.CONTROL_AF_REGIONS,null);
          live.set(CaptureRequest.CONTROL_AF_MODE,null);
-         live=camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);live.addTarget(preview);setZoom(live);
+         live=camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);live.addTarget(preview);continuous(live);setZoom(live);
          session.setRepeatingRequest(live.build(),null,worker);
         }catch(Exception ignored){}
        },3500);
@@ -150,7 +160,7 @@ public class MainActivity extends FlutterActivity {
   if(texture==null||opening==null||checkSelfPermission(Manifest.permission.CAMERA)!=0)return;
   try{
    CameraManager mgr=getSystemService(CameraManager.class);
-   front=Boolean.TRUE.equals(options.argument("front"));id=null;zoom=1;
+   standardPreview=false;front=Boolean.TRUE.equals(options.argument("front"));id=null;zoom=1;
    for(String key:mgr.getCameraIdList()){
     CameraCharacteristics x=mgr.getCameraCharacteristics(key);
     if(or(x.get(LENS_FACING),-1)==(front?LENS_FACING_FRONT:LENS_FACING_BACK)){cc=x;id=key;break;}
@@ -169,6 +179,18 @@ public class MainActivity extends FlutterActivity {
   double aspect=(double)s.getWidth()/s.getHeight();
   return Math.abs(Math.log(pixels(s)/12500000.0))+Math.abs(aspect-4./3)*1.5;
  }
+ void continuous(CaptureRequest.Builder b){
+  int[] modes=cc.get(CONTROL_AF_AVAILABLE_MODES);
+  if(modes!=null && Arrays.stream(modes).anyMatch(n->n==CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE))
+   b.set(CaptureRequest.CONTROL_AF_MODE,CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
+ }
+ void retryPreview(){
+  if(reader!=null){reader.close();reader=null;}
+  if(preview!=null){preview.release();preview=null;}
+  if(!standardPreview){standardPreview=true;configure(raw);}
+  else if(raw)configure(false);
+  else fail("Unsupported preview and photo combination");
+ }
  void configure(boolean preferRaw){
   try{
    StreamConfigurationMap map=cc.get(SCALER_STREAM_CONFIGURATION_MAP);
@@ -183,12 +205,22 @@ public class MainActivity extends FlutterActivity {
    }
    if(photo==null){fail("Insufficient available memory");return;}
    Size[] sizes=map.getOutputSizes(SurfaceTexture.class);
-   Size chosen=sizes[0];double score=Double.MAX_VALUE;
+   Size chosen=null;double score=Double.MAX_VALUE;
+   android.util.DisplayMetrics screen=getResources().getDisplayMetrics();
+   int shortEdge=Math.min(screen.widthPixels,screen.heightPixels);
+   int target=standardPreview?720:Math.max(1080,Math.min(1440,(int)(shortEdge*1.4)));
    for(Size s:sizes){
-    double cost=Math.abs((double)s.getWidth()/s.getHeight()-(double)photo.getWidth()/photo.getHeight())*10+Math.abs(pixels(s)-1200000)/2000000.0;
+    int w=s.getWidth(),h=s.getHeight();
+    if(w>(standardPreview?1280:1920)||h>(standardPreview?960:1440))continue;
+    double cost=8*Math.abs((double)w/h-(double)photo.getWidth()/photo.getHeight())+
+       Math.abs(Math.log((double)h/target));
+    try{
+     long ns=map.getOutputMinFrameDuration(SurfaceTexture.class,s);
+     if(ns>42000000L)cost+=1.5;
+    }catch(IllegalArgumentException ignored){}
     if(cost<score){score=cost;chosen=s;}
    }
-   final Size size=chosen;
+   final Size size=chosen==null?sizes[0]:chosen;
    orientation=or(cc.get(SENSOR_ORIENTATION),90);
    texture.setDefaultBufferSize(size.getWidth(),size.getHeight());
    preview=new Surface(texture);
@@ -202,32 +234,34 @@ public class MainActivity extends FlutterActivity {
    camera.createCaptureSession(Arrays.asList(preview,reader.getSurface()),new CameraCaptureSession.StateCallback(){
     public void onConfigureFailed(CameraCaptureSession s){
      if(token!=generation)return;
-     if(raw){reader.close();preview.release();configure(false);}else fail("Unsupported camera streams");
+     retryPreview();
     }
     public void onConfigured(CameraCaptureSession s){
      if(token!=generation){s.close();return;}
      try{
-      session=s;live=camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);live.addTarget(preview);
+      session=s;live=camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);live.addTarget(preview);continuous(live);
       session.setRepeatingRequest(live.build(),null,worker);
       float max=raw||cc.get(CONTROL_ZOOM_RATIO_RANGE)==null?1:cc.get(CONTROL_ZOOM_RATIO_RANGE).getUpper();
       double aspect=(double)size.getWidth()/size.getHeight();
-      opening.success(Map.of("zoom",(double)max,"mp",Math.round(pixels(photo)/100000.)/10.,"ratio",orientation%180==0?aspect:1/aspect,"raw",raw));opening=null;
+      android.util.Log.i("AxiomCam","Ready preview="+size+" photo="+photo);
+      opening.success(Map.of("preview",size.toString(),"zoom",(double)max,"mp",Math.round(pixels(photo)/100000.)/10.,"ratio",orientation%180==0?aspect:1/aspect,"raw",raw));opening=null;
      }catch(Exception e){fail("Preview unavailable");}
     }
    },worker);
-  }catch(Exception e){if(raw&&preferRaw){if(reader!=null)reader.close();if(preview!=null)preview.release();configure(false);}else fail("Stream configuration failed");}
+  }catch(Exception e){retryPreview();}
  }
  void setZoom(CaptureRequest.Builder b){if(!raw&&cc.get(CONTROL_ZOOM_RATIO_RANGE)!=null)b.set(CaptureRequest.CONTROL_ZOOM_RATIO,zoom);}
  void capture(MethodCall call,MethodChannel.Result r)throws Exception{
   if(session==null||shot!=null){error(r,"Reopen camera");return;}
   shot=r;settings=call;
   CaptureRequest.Builder b=camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
-  b.addTarget(reader.getSurface());setZoom(b);
+  b.addTarget(reader.getSurface());setZoom(b);continuous(b);
+  if(live.get(CaptureRequest.CONTROL_AE_REGIONS)!=null)b.set(CaptureRequest.CONTROL_AE_REGIONS,live.get(CaptureRequest.CONTROL_AE_REGIONS));
   if(Objects.equals(live.get(CaptureRequest.CONTROL_AF_MODE),CaptureRequest.CONTROL_AF_MODE_AUTO)){
    b.set(CaptureRequest.CONTROL_AF_MODE,CaptureRequest.CONTROL_AF_MODE_AUTO);
    if(live.get(CaptureRequest.CONTROL_AF_REGIONS)!=null)b.set(CaptureRequest.CONTROL_AF_REGIONS,live.get(CaptureRequest.CONTROL_AF_REGIONS));
   }
-  if(!raw){b.set(CaptureRequest.JPEG_QUALITY,(byte)100);b.set(CaptureRequest.JPEG_ORIENTATION,0);}
+  if(!raw){b.set(CaptureRequest.JPEG_QUALITY,(byte)100);b.set(CaptureRequest.JPEG_ORIENTATION,Boolean.TRUE.equals(call.argument("direct"))?orientation:0);}
   session.capture(b.build(),new CameraCaptureSession.CaptureCallback(){
    public void onCaptureCompleted(CameraCaptureSession s,CaptureRequest q,TotalCaptureResult res){if(shot==r){result=res;process();}}
    public void onCaptureFailed(CameraCaptureSession s,CaptureRequest q,CaptureFailure f){if(shot==r)finishShot("Capture failed");}
@@ -239,6 +273,7 @@ public class MainActivity extends FlutterActivity {
   Long stamp=result.get(CaptureResult.SENSOR_TIMESTAMP);
   if(stamp!=null&&stamp!=frame.getTimestamp()){frame.close();frame=null;return;}
   Bitmap bitmap=null;
+  String stage=raw?"RAW development":"JPEG decode";
   try{
    Image.Plane plane=frame.getPlanes()[0];ByteBuffer bytes=plane.getBuffer().slice();
    float[] m={0,0,0,0,1023,0,1,1,1,1,1,0,0,0,1,0,0,0,1};
@@ -254,34 +289,61 @@ public class MainActivity extends FlutterActivity {
    }else{
     byte[] jpeg=new byte[bytes.remaining()];bytes.get(jpeg);
     if(Boolean.TRUE.equals(settings.argument("direct"))){
-     frame.close();frame=null;shot.success(save(null,jpeg));shot=null;return;
+     frame.close();frame=null;stage="Gallery";shot.success(save(null,jpeg));shot=null;return;
     }
     BitmapFactory.Options opts=new BitmapFactory.Options();opts.inMutable=true;opts.inPreferredConfig=Bitmap.Config.ARGB_8888;
     bitmap=BitmapFactory.decodeByteArray(jpeg,0,jpeg.length,opts);
    }
    if(bitmap==null||!render(bitmap,raw?bytes:null,raw?plane.getRowStride():0,m,settings.argument("curve")))throw new IOException();
    frame.close();frame=null;
-   Map<String,Object> saved=save(bitmap,null);shot.success(saved);shot=null;
-  }catch(Exception|OutOfMemoryError e){finishShot("Could not process or save. Try Natural or free storage.");}
+   stage="Gallery";Map<String,Object> saved=save(bitmap,null);shot.success(saved);shot=null;
+  }catch(Exception|OutOfMemoryError e){
+   android.util.Log.e("AxiomCam",stage,e);
+   if(raw && !stage.equals("Gallery")){
+    if(frame!=null)frame.close();
+    frame=null;result=null;
+    MethodChannel.Result retry=shot;shot=null;
+    retry.error("raw_failed","RAW unavailable. Switch to Natural.",null);
+   }else finishShot(stage+" failed · "+e.getClass().getSimpleName()+(e instanceof IOException && e.getMessage()!=null?" · "+e.getMessage():""));
+  }
   finally{if(bitmap!=null)bitmap.recycle();finishShot("Capture ended");}
  }
  Map<String,Object> save(Bitmap bitmap,byte[] direct)throws IOException{
-  File tmp=File.createTempFile("axiom",".jpg",getCacheDir());
-  ContentResolver cr=getContentResolver();Uri uri=null;
+  ContentResolver cr=getContentResolver();
+  ContentValues v=new ContentValues();
+  v.put(MediaStore.MediaColumns.DISPLAY_NAME,"AX_"+System.currentTimeMillis()+".jpg");
+  v.put(MediaStore.MediaColumns.MIME_TYPE,"image/jpeg");
+  v.put(MediaStore.MediaColumns.RELATIVE_PATH,Environment.DIRECTORY_PICTURES+"/Axiom");
+  v.put(MediaStore.MediaColumns.IS_PENDING,1);
+  Uri uri=cr.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,v);
+  if(uri==null)throw new IOException("Cannot create image");
+  boolean done=false;
   try{
-   try(OutputStream out=new BufferedOutputStream(new FileOutputStream(tmp))){
+   try(OutputStream out=cr.openOutputStream(uri,"w")){
+    if(out==null)throw new IOException("Cannot open image");
     if(direct!=null)out.write(direct);
-    else if(!bitmap.compress(Bitmap.CompressFormat.JPEG,98,out))throw new IOException();
+    else if(!bitmap.compress(Bitmap.CompressFormat.JPEG,98,out))throw new IOException("JPEG encoding failed");
    }
-   ExifInterface ex=new ExifInterface(tmp);
-   ex.setAttribute(ExifInterface.TAG_ORIENTATION,String.valueOf(orientation==90?6:orientation==270?8:orientation==180?3:1));ex.saveAttributes();
-   ContentValues v=new ContentValues();v.put("display_name","AX_"+System.currentTimeMillis()+".jpg");v.put("mime_type","image/jpeg");v.put("relative_path","Pictures/Axiom");v.put("is_pending",1);
-   uri=cr.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,v);if(uri==null)throw new IOException();
-   try(InputStream in=new FileInputStream(tmp);OutputStream out=cr.openOutputStream(uri)){byte[] buf=new byte[65536];int n;while((n=in.read(buf))!=-1)out.write(buf,0,n);}
-   v.clear();v.put("is_pending",0);if(cr.update(uri,v,null,null)<1)throw new IOException();
-   return Map.of("uri",uri.toString(),"bytes",tmp.length());
-  }catch(Exception e){if(uri!=null)cr.delete(uri,null,null);throw new IOException(e);}
-  finally{tmp.delete();}
+   if(direct==null)try(ParcelFileDescriptor fd=cr.openFileDescriptor(uri,"rw")){
+    if(fd!=null){
+     ExifInterface ex=new ExifInterface(fd.getFileDescriptor());
+     ex.setAttribute(ExifInterface.TAG_ORIENTATION,String.valueOf(orientation==90?6:orientation==270?8:orientation==180?3:1));
+     ex.saveAttributes();
+    }
+   }catch(IOException|RuntimeException e){android.util.Log.w("AxiomCam","Orientation tag unavailable",e);}
+   long bytes;
+   try(ParcelFileDescriptor fd=cr.openFileDescriptor(uri,"r")){
+    bytes=fd==null?0:fd.getStatSize();
+   }
+   if(bytes<=0)throw new IOException("Empty JPEG");
+   v.clear();v.put(MediaStore.MediaColumns.IS_PENDING,0);
+   if(cr.update(uri,v,null,null)<1)throw new IOException("Could not publish to Gallery");
+   done=true;
+   android.util.Log.i("AxiomCam","Published JPEG bytes="+bytes);
+   return Map.of("uri",uri.toString(),"bytes",bytes);
+  }finally{
+   if(!done)try{cr.delete(uri,null,null);}catch(RuntimeException ignored){}
+  }
  }
  @Override protected void onDestroy(){if(worker!=null){worker.post(()->fail("Closed"));thread.quitSafely();}super.onDestroy();}
 }
