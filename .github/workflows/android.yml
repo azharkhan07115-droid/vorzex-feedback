@@ -19,6 +19,8 @@ jobs:
           channel: stable
           cache: true
       - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
       - run: sdkmanager "ndk;28.2.13676358" "cmake;3.22.1"
       - run: bash prepare.sh
       - run: dart --enable-asserts test/check.dart
