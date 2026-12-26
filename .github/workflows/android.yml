@@ -1,0 +1,35 @@
+name: Axiom Cam Android
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.4'
+          channel: stable
+          cache: true
+      - run: sdkmanager "ndk;28.2.13676358" "cmake;3.22.1"
+      - run: bash prepare.sh
+      - run: dart --enable-asserts test/check.dart
+      - run: g++ -std=c++17 test/film.cpp -o /tmp/check && /tmp/check
+      - run: dart analyze lib
+      - run: flutter build apk --release --no-pub
+      - name: Verify APK signature
+        run: |
+          signer=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          "$signer" verify --verbose build/app/outputs/flutter-apk/app-release.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AxiomCam-test
+          path: build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error

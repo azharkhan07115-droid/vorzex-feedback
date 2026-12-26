@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.22.1)
+project(axiom)
+add_library(axiom SHARED film.cpp)
+target_compile_features(axiom PRIVATE cxx_std_17)
+target_compile_options(axiom PRIVATE -O3)
+target_link_options(axiom PRIVATE "-Wl,-z,max-page-size=16384")
+target_link_libraries(axiom jnigraphics)
