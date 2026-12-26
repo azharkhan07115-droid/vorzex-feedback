@@ -56,11 +56,11 @@ jobs:
           script: |
             adb install -g app-release.apk
             adb shell am start -W -n com.axiom.camera/.MainActivity
-            sleep 12
+            timeout 60 bash -c 'until [ "$(adb logcat -d -s AxiomCam | grep -c "Ready preview=")" -ge 1 ]; do sleep 1; done'
             adb shell input keyevent KEYCODE_CAMERA
-            sleep 7
+            timeout 60 bash -c 'until [ "$(adb logcat -d -s AxiomCam | grep -c "Published JPEG bytes=")" -ge 1 ]; do sleep 1; done'
             adb shell input keyevent KEYCODE_CAMERA
-            sleep 7
+            timeout 60 bash -c 'until [ "$(adb logcat -d -s AxiomCam | grep -c "Published JPEG bytes=")" -ge 2 ]; do sleep 1; done'
             adb logcat -d -s AxiomCam AndroidRuntime flutter
             adb logcat -d -s AxiomCam | grep -E "Engine (JPEG|RAW) complete"
             adb shell ls -l /sdcard/Pictures/Axiom/
